@@ -198,6 +198,9 @@ app.post('/api/reportar', upload.array('evidencia', 10), async (req, res) => {
     if (!id_actividad || !mes || !encargado || !correo) return res.status(400).json({ error: 'Faltan datos obligatorios' });
 
     try {
+        const checkQuery = `SELECT COALESCE(SUM(avance_fisico_periodo), 0) as acumulado FROM REPORTES_AVANCE WHERE id_actividad = $1`;
+        const checkResult = await pool.query(checkQuery, [id_actividad]);
+        const avanceAcumulado = parseFloat(checkResult.rows[0].acumulado);
         const avanceNuevo = parseFloat(avance_fisico);
         const gastoNuevo = parseFloat(avance_financiero);
 
@@ -208,7 +211,10 @@ app.post('/api/reportar', upload.array('evidencia', 10), async (req, res) => {
             return res.status(400).json({ error: 'El gasto reportado no puede ser un número negativo.' });
         }
 
-        // Sin tope: el avance acumulado puede llegar o pasar de 100% y se puede seguir reportando
+        // Con 0% físico siempre se acepta: permite seguir reportando gasto en proyectos ya al 100%
+        if (avanceNuevo > 0 && (avanceAcumulado + avanceNuevo) > 100) {
+            return res.status(400).json({ error: `Violación de límite. El avance total superaría el 100%. Te queda un máximo de ${100 - avanceAcumulado}% por reportar.` });
+        }
 
         let urls_evidencia = null;
         if (req.files && req.files.length > 0) urls_evidencia = req.files.map(file => file.path).join(',');
