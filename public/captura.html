@@ -60,6 +60,8 @@
         /* ----------------------------------------- */
         
         .presupuesto-box { background-color: #e8f8f5; border-left: 5px solid #1abc9c; padding: 15px; margin-bottom: 20px; display: none; line-height: 1.6; font-size: 16px;}
+        .aviso-cien { background: #fdf3d8; border-left: 5px solid #d4a017; color: #5c4a00; padding: 12px 15px; border-radius: 6px; margin: 0 0 20px; line-height: 1.45; }
+        #fisico[readonly] { background: #eee; color: #777; cursor: not-allowed; }
     </style>
 </head>
 <body>
@@ -94,6 +96,10 @@
             <div id="cajaPresupuesto" class="presupuesto-box">
                 <strong>Dinero Gastado Hasta Ahora:</strong> $<span id="lblGastado">0</span><br>
                 <strong style="color: #c0392b; margin-top: 5px; display: inline-block;">Avance Físico Acumulado: <span id="lblFisico">0</span>%</strong>
+            </div>
+            <div id="avisoCien" class="aviso-cien" role="status" hidden>
+                <strong>Este proyecto ya llegó al 100% de avance físico.</strong>
+                El avance de este mes queda en 0, pero puedes seguir capturando: registra el dinero gastado, tus observaciones y tus evidencias.
             </div>
 
             <label>Mes que se reporta:</label>
@@ -182,19 +188,31 @@
             const caja = document.getElementById('cajaPresupuesto');
             const inputFisico = document.getElementById('fisico');
             
-            if (!idAct) { caja.style.display = 'none'; return; }
+            if (!idAct) {
+                caja.style.display = 'none';
+                document.getElementById('avisoCien').hidden = true;
+                inputFisico.readOnly = false;
+                return;
+            }
 
             const proyecto = proyectosActuales.find(p => p.id_actividad == idAct);
             if (proyecto) {
                 // Mostrar dinero (Formateado con comas)
                 document.getElementById('lblGastado').innerText = parseFloat(proyecto.gastado).toLocaleString('es-MX');
                 
-                // Sin candado: aunque el proyecto ya esté en 100% o más, se puede seguir reportando
+                // CALCULAR CANDADO FÍSICO
                 const acumulado = parseFloat(proyecto.fisico_acumulado || 0);
+                const restante = Math.max(0, 100 - acumulado);
+                
                 document.getElementById('lblFisico').innerText = acumulado;
-                inputFisico.removeAttribute('max');
-                inputFisico.readOnly = false;
-                inputFisico.placeholder = 'Ej. 15';
+                
+                inputFisico.max = restante;
+                inputFisico.placeholder = `Queda un ${restante}% disponible por reportar`;
+                
+                // Al 100% físico se fija en 0 para que aún puedan reportar gasto y evidencias
+                inputFisico.readOnly = restante <= 0;
+                inputFisico.value = restante <= 0 ? 0 : "";
+                document.getElementById('avisoCien').hidden = restante > 0;
                 
                 caja.style.display = 'block';
             }
@@ -206,6 +224,7 @@
 
             const inputFisico = document.getElementById('fisico');
             const valorIngresado = parseFloat(inputFisico.value);
+            const maxPermitido = parseFloat(inputFisico.max);
             const inputFinanciero = document.getElementById('financiero');
             const gastoIngresado = parseFloat(inputFinanciero.value);
 
@@ -219,6 +238,13 @@
                 alert('ERROR: El dinero gastado no puede ser un número negativo.');
                 inputFinanciero.focus();
                 return;
+            }
+
+            if (valorIngresado > maxPermitido) {
+                alert(`ERROR: No puedes reportar ${valorIngresado}%.\nEl máximo permitido para este proyecto es ${maxPermitido}%.`);
+                inputFisico.value = maxPermitido; 
+                inputFisico.focus();
+                return; 
             }
 
             if (!confirm("¿Estás seguro de que la información es correcta? Esta acción no se puede deshacer.")) return;
