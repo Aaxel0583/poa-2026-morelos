@@ -189,18 +189,12 @@
                 // Mostrar dinero (Formateado con comas)
                 document.getElementById('lblGastado').innerText = parseFloat(proyecto.gastado).toLocaleString('es-MX');
                 
-                // CALCULAR CANDADO FÍSICO
+                // Sin candado: aunque el proyecto ya esté en 100% o más, se puede seguir reportando
                 const acumulado = parseFloat(proyecto.fisico_acumulado || 0);
-                const restante = Math.max(0, 100 - acumulado);
-                
                 document.getElementById('lblFisico').innerText = acumulado;
-                
-                inputFisico.max = restante;
-                inputFisico.placeholder = `Queda un ${restante}% disponible por reportar`;
-                
-                // Al 100% físico se fija en 0 para que aún puedan reportar gasto y evidencias
-                inputFisico.readOnly = restante <= 0;
-                inputFisico.value = restante <= 0 ? 0 : "";
+                inputFisico.removeAttribute('max');
+                inputFisico.readOnly = false;
+                inputFisico.placeholder = 'Ej. 15';
                 
                 caja.style.display = 'block';
             }
@@ -212,7 +206,6 @@
 
             const inputFisico = document.getElementById('fisico');
             const valorIngresado = parseFloat(inputFisico.value);
-            const maxPermitido = parseFloat(inputFisico.max);
             const inputFinanciero = document.getElementById('financiero');
             const gastoIngresado = parseFloat(inputFinanciero.value);
 
@@ -226,13 +219,6 @@
                 alert('ERROR: El dinero gastado no puede ser un número negativo.');
                 inputFinanciero.focus();
                 return;
-            }
-
-            if (valorIngresado > maxPermitido) {
-                alert(`ERROR: No puedes reportar ${valorIngresado}%.\nEl máximo permitido para este proyecto es ${maxPermitido}%.`);
-                inputFisico.value = maxPermitido; 
-                inputFisico.focus();
-                return; 
             }
 
             if (!confirm("¿Estás seguro de que la información es correcta? Esta acción no se puede deshacer.")) return;
