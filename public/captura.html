@@ -63,6 +63,10 @@
         .presupuesto-box { background-color: #e8f8f5; border-left: 5px solid #1abc9c; padding: 15px; margin-bottom: 20px; display: none; line-height: 1.6; font-size: 16px;}
         .aviso-cien { background: #fdf3d8; border-left: 5px solid #d4a017; color: #5c4a00; padding: 12px 15px; border-radius: 6px; margin: 0 0 20px; line-height: 1.45; }
         #fisico[readonly] { background: #eee; color: #777; cursor: not-allowed; }
+        .aviso-meses { background: #fdecea; border-left: 5px solid #c0392b; color: #5c1a12; padding: 12px 15px; border-radius: 6px; margin: 0 0 10px; line-height: 1.45; }
+        .ayuda { margin: -14px 0 18px; font-size: 14px; color: #555; line-height: 1.4; }
+        .ayuda strong { color: #c0392b; }
+        select option:disabled { color: #999; }
     </style>
 </head>
 <body>
@@ -103,21 +107,12 @@
                 El avance de este mes queda en 0, pero puedes seguir capturando: registra el dinero gastado, tus observaciones y tus evidencias.
             </div>
 
-            <label>Mes que se reporta:</label>
-            <select id="mes">
-                <option value="Enero">Enero</option>
-                <option value="Febrero">Febrero</option>
-                <option value="Marzo">Marzo</option>
-                <option value="Abril">Abril</option>
-                <option value="Mayo">Mayo</option>
-                <option value="Junio">Junio</option>
-                <option value="Julio">Julio</option>
-                <option value="Agosto">Agosto</option>
-                <option value="Septiembre">Septiembre</option>
-                <option value="Octubre">Octubre</option>
-                <option value="Noviembre">Noviembre</option>
-                <option value="Diciembre">Diciembre</option>
+            <div id="avisoMeses" class="aviso-meses" role="status" hidden></div>
+            <label for="mes">Mes que se reporta:</label>
+            <select id="mes" onchange="actualizarAyudaMes()" disabled>
+                <option value="">-- Primero selecciona tu proyecto --</option>
             </select>
+            <p id="ayudaMes" class="ayuda"></p>
 
             <label>Avance Físico de ESTE MES (Sólo lo avanzado ahora):</label>
             <input type="number" id="fisico" min="0" placeholder="Ej. 15" required>
@@ -125,11 +120,12 @@
             <label>Dinero Gastado ESTE MES ($ MXN):</label>
             <input type="number" step="0.01" id="financiero" min="0" placeholder="Ej. 5000.00" required>
 
-            <label>Observaciones / Justificación:</label>
-            <textarea id="obs" placeholder="Describe brevemente los logros y en qué se gastó..."></textarea>
+            <label for="obs">Observaciones / Justificación (obligatorio):</label>
+            <textarea id="obs" required minlength="20" maxlength="2000" placeholder="Ej. Se colocaron 120 m de banqueta en la calle Hidalgo; se pagó material y mano de obra." oninput="actualizarAyudaObs()"></textarea>
+            <p id="ayudaObs" class="ayuda">Mínimo 20 caracteres.</p>
 
-            <label>Evidencias (Puedes seleccionar varias fotos o PDFs):</label>
-            <input type="file" id="archivoEvidencia" accept=".pdf, .jpg, .png, .jpeg" multiple>
+            <label for="archivoEvidencia">Evidencias (obligatorio: de 1 a 10 fotos o PDFs):</label>
+            <input type="file" id="archivoEvidencia" accept=".pdf, .jpg, .png, .jpeg" multiple required>
 
             <button type="submit" class="primary">Enviar Reporte Oficial</button>
         </form>
@@ -189,6 +185,7 @@
             const caja = document.getElementById('cajaPresupuesto');
             const inputFisico = document.getElementById('fisico');
             
+            pintarMeses(proyectosActuales.find(p => p.id_actividad == idAct));
             if (!idAct) {
                 caja.style.display = 'none';
                 document.getElementById('avisoCien').hidden = true;
@@ -219,6 +216,74 @@
             }
         }
 
+        // 3b. Meses: el servidor dice cuáles puede reportar cada proyecto (meses.js).
+        // Los ya reportados y los que no empiezan salen bloqueados; los pasados sin reporte se pueden
+        // capturar, marcados como atrasados. El mes en curso queda elegido de entrada.
+        const ETIQUETA_MES = { reportado: 'ya reportado', futuro: 'aún no empieza', atrasado: 'atrasado', actual: 'mes en curso' };
+        const SE_PUEDE = ['actual', 'atrasado'];
+        const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+        const proyectoElegido = () => proyectosActuales.find(p => p.id_actividad == document.getElementById('actividad').value);
+        const mesesDe = p => (p && Array.isArray(p.meses)) ? p.meses : [];
+        // "Marzo a Noviembre": junta meses seguidos (3 o más) en un rango
+        function listaMeses(nombres, orden) {
+            const idx = nombres.map(n => orden.indexOf(n)).sort((a, b) => a - b);
+            const partes = [];
+            for (let k = 0; k < idx.length;) {
+                let fin = k;
+                while (fin + 1 < idx.length && idx[fin + 1] === idx[fin] + 1) fin++;
+                if (fin - k >= 2) partes.push(`${orden[idx[k]]} a ${orden[idx[fin]]}`);
+                else for (let x = k; x <= fin; x++) partes.push(orden[idx[x]]);
+                k = fin + 1;
+            }
+            return partes.length <= 1 ? (partes[0] || '') : partes.slice(0, -1).join(', ') + ' y ' + partes[partes.length - 1];
+        }
+        function pintarMeses(proyecto) {
+            const select = document.getElementById('mes');
+            if (!proyecto) {
+                select.innerHTML = '<option value="">-- Primero selecciona tu proyecto --</option>';
+                select.disabled = true;
+                actualizarAyudaMes();
+                return;
+            }
+            const meses = mesesDe(proyecto);
+            const libres = meses.filter(m => SE_PUEDE.includes(m.estado));
+            select.innerHTML = `<option value="">${libres.length ? '-- Selecciona el mes --' : 'No hay meses por reportar'}</option>` +
+                meses.map(m => `<option value="${esc(m.mes)}"${SE_PUEDE.includes(m.estado) ? '' : ' disabled'}>${esc(m.mes)} · ${ETIQUETA_MES[m.estado]}</option>`).join('');
+            select.disabled = !libres.length;
+            const actual = meses.find(m => m.estado === 'actual');
+            if (actual) select.value = actual.mes;
+            actualizarAyudaMes();
+        }
+        function actualizarAyudaMes() {
+            const ayuda = document.getElementById('ayudaMes');
+            const aviso = document.getElementById('avisoMeses');
+            const proyecto = proyectoElegido();
+            if (!proyecto) { ayuda.textContent = ''; aviso.hidden = true; return; }
+            const meses = mesesDe(proyecto);
+            const atrasados = meses.filter(m => m.estado === 'atrasado').map(m => m.mes);
+            const actual = meses.find(m => m.estado === 'actual');
+            aviso.hidden = !atrasados.length;
+            if (atrasados.length) {
+                aviso.innerHTML = `<strong>Este proyecto debe ${atrasados.length === 1 ? 'el reporte de' : 'los reportes de'} ${esc(listaMeses(atrasados, meses.map(m => m.mes)))}.</strong> ` +
+                    (actual ? `Ponte al día y no olvides ${esc(actual.mes)}, el mes en curso.` : 'Ponte al día lo antes posible.');
+            }
+            const elegido = meses.find(m => m.mes === document.getElementById('mes').value);
+            if (!meses.some(m => SE_PUEDE.includes(m.estado))) {
+                ayuda.innerHTML = '<strong>Este proyecto ya reportó todos los meses que han empezado.</strong>';
+            } else if (elegido && elegido.estado === 'atrasado') {
+                ayuda.innerHTML = `<strong>${esc(elegido.mes)} es un mes atrasado.</strong> Se guardará como reporte atrasado.`;
+            } else if (elegido && elegido.estado === 'actual') {
+                ayuda.textContent = `${elegido.mes} es el mes en curso.`;
+            } else {
+                ayuda.textContent = 'Cada mes se reporta una sola vez por proyecto.';
+            }
+        }
+        const obsLargo = () => document.getElementById('obs').value.trim().replace(/\s+/g, ' ').length;
+        function actualizarAyudaObs() {
+            const faltan = 20 - obsLargo();
+            document.getElementById('ayudaObs').textContent = faltan > 0 ? `Faltan ${faltan} ${faltan === 1 ? 'carácter' : 'caracteres'} (mínimo 20).` : 'Listo.';
+        }
+
         // 4. Enviar 
         document.getElementById('formularioPOA').addEventListener('submit', async (e) => {
             e.preventDefault();
@@ -241,6 +306,28 @@
                 return;
             }
 
+            const mesElegido = mesesDe(proyectoElegido()).find(m => m.mes === document.getElementById('mes').value);
+            if (!mesElegido) {
+                alert('Selecciona el mes que estás reportando.');
+                document.getElementById('mes').focus();
+                return;
+            }
+            if (!SE_PUEDE.includes(mesElegido.estado)) {
+                alert(mesElegido.motivo);
+                document.getElementById('mes').focus();
+                return;
+            }
+            if (obsLargo() < 20) {
+                alert('Las observaciones son obligatorias: escribe qué se hizo y en qué se gastó este mes (mínimo 20 caracteres).');
+                document.getElementById('obs').focus();
+                return;
+            }
+            if (document.getElementById('archivoEvidencia').files.length === 0) {
+                alert('Sube al menos una foto o PDF como evidencia de lo que se hizo este mes.');
+                document.getElementById('archivoEvidencia').focus();
+                return;
+            }
+
             if (valorIngresado > maxPermitido) {
                 alert(`ERROR: No puedes reportar ${valorIngresado}%.\nEl máximo permitido para este proyecto es ${maxPermitido}%.`);
                 inputFisico.value = maxPermitido; 
@@ -248,7 +335,8 @@
                 return; 
             }
 
-            if (!confirm("¿Estás seguro de que la información es correcta? Esta acción no se puede deshacer.")) return;
+            const avisoAtrasado = mesElegido.estado === 'atrasado' ? `\n\nOJO: ${mesElegido.mes} es un mes atrasado y se guardará como reporte atrasado.` : '';
+            if (!confirm(`¿Estás seguro de que la información es correcta? Vas a reportar ${mesElegido.mes}. Esta acción no se puede deshacer.${avisoAtrasado}`)) return;
 
             const formData = new FormData();
             formData.append('encargado', document.getElementById('encargado').value);
