@@ -7,6 +7,7 @@ const multer = require('multer');
 const path = require('path');
 const cloudinary = require('cloudinary').v2;
 const { CloudinaryStorage } = require('multer-storage-cloudinary');
+const { rateLimit } = require('express-rate-limit');
 const { iniciarSesion, cerrarSesion, exigirSesion, protegerPaginas } = require('./auth');
 const { estadoMeses, revisarMes, puntualidad } = require('./meses');
 
@@ -16,6 +17,21 @@ const OBS_MIN = 20;
 const OBS_MAX = 2000;
 
 const app = express();
+// Render pone un proxy delante: así req.ip es la IP real del usuario (la usa el límite de intentos)
+app.set('trust proxy', 1);
+
+// Login: solo cuentan los intentos fallidos, 20 cada 15 minutos por IP.
+// Es holgado porque las oficinas del ayuntamiento pueden compartir una sola IP.
+const limiteLogin = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 20,
+  skipSuccessfulRequests: true,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  handler: (req, res, next, opts) => res.status(opts.statusCode).json({
+    exito: false, mensaje: 'Demasiados intentos fallidos. Espera 15 minutos e inténtalo de nuevo.'
+  })
+});
 
 // 1. CONFIGURACIÓN DE SEGURIDAD Y ARCHIVOS
 app.use(cors());
@@ -107,7 +123,7 @@ app.get('/', (req, res) => {
   res.redirect('/login.html');
 });
 
-app.post('/api/login', async (req, res) => {
+app.post('/api/login', limiteLogin, async (req, res) => {
     const { email, password } = req.body;
     try {
         const resultado = await pool.query(
@@ -195,6 +211,8 @@ app.get('/api/actividades/:id_dep', async (req, res) => {
         resultado.rows.forEach(fila => {
             fila.meses = estadoMeses(fila.meses_reportados, { ejercicio: EJERCICIO });
             delete fila.meses_reportados;
+            // El presupuesto autorizado solo lo ve la administración (ver PRODUCT.md)
+            if (req.sesion.rol === 'DEPENDENCIA') delete fila.presupuesto_autorizado;
         });
         res.json(resultado.rows);
     } catch (error) { res.status(500).send('Error'); }
