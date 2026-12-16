@@ -15,6 +15,11 @@
         .nav { margin-bottom: 20px; }
         a { color: #4ecca3; text-decoration: none; font-weight: bold; border: 1px solid #4ecca3; padding: 8px 15px; border-radius: 5px; }
         a:hover { background-color: #4ecca3; color: #1a1a2e; }
+        .lista-atrasos { list-style: none; padding: 0; margin: 10px 0 0; text-align: left; }
+        .lista-atrasos li { padding: 10px 0; border-bottom: 1px solid #2a2a4a; line-height: 1.45; }
+        .lista-atrasos .semaforo { display: inline-block; width: 12px; height: 12px; border-radius: 50%; margin-right: 8px; vertical-align: middle; }
+        .lista-atrasos .s-amarillo { background: #f9ca24; } .lista-atrasos .s-rojo { background: #e94560; }
+        .lista-atrasos small { display: block; color: #a0a0a0; margin-left: 20px; }
     </style>
 </head>
 <body>
@@ -54,6 +59,11 @@
                 <hr style="border-color: #333; margin: 20px 0;">
                 <div id="lider" style="font-size: 1.2em;">🏆 Área Líder: ...</div>
             </div>
+        </div>
+
+        <div class="card">
+            <h3>Reportes Mensuales Atrasados</h3>
+            <ul id="listaAtrasos" class="lista-atrasos"><li>Cargando...</li></ul>
         </div>
     </div>
 
@@ -115,6 +125,26 @@
         }
 
         cargarTableroPresidencia();
+
+        // Departamentos que deben meses pasados (ver meses.js): primero los que más deben
+        async function cargarAtrasos() {
+            const lista = document.getElementById('listaAtrasos');
+            const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+            try {
+                const resp = await fetch('/api/puntualidad');
+                if (!resp.ok) throw new Error('Respuesta ' + resp.status);
+                const peso = { rojo: 0, amarillo: 1 };
+                const atrasados = (await resp.json()).filter(d => d.color in peso)
+                    .sort((a, b) => peso[a.color] - peso[b.color] || b.proyectos_con_atraso - a.proyectos_con_atraso);
+                lista.innerHTML = atrasados.map(d =>
+                    `<li><span class="semaforo s-${d.color}"></span><strong>${esc(d.nombre)}</strong>: ${esc(d.mensaje)}<small>Falta ${esc(d.texto_pendientes)}</small></li>`
+                ).join('') || '<li>✅ Todos los departamentos están al día con sus reportes.</li>';
+            } catch (error) {
+                console.error(error);
+                lista.innerHTML = '<li>No se pudo revisar qué reportes faltan. Recarga la página.</li>';
+            }
+        }
+        cargarAtrasos();
     </script>
 
 </body>

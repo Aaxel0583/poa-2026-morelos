@@ -96,9 +96,10 @@
             <th>Brecha</th>
             <th>Avance Físico Prom.</th>
             <th>Indicador</th>
+            <th>Reportes mensuales</th>
         </tr>
     </thead>
-    <tbody><tr><td colspan="7" style="text-align:center; color:#a0a0a0;">Cargando...</td></tr></tbody>
+    <tbody><tr><td colspan="8" style="text-align:center; color:#a0a0a0;">Cargando...</td></tr></tbody>
 </table>
 
 <!-- ===================== REPORTE POR DEPARTAMENTO ===================== -->
@@ -160,6 +161,14 @@ function badgeSemaforo(semaforo) {
         <span class="desviacion ${claseDireccion}">${textoDesviacion}</span>
     `;
 }
+// Semáforo de reportes: meses pasados que el departamento aún no reporta (meses.js)
+function badgePuntualidad(p) {
+    if (!p) return '';
+    if (p.color === 'gris') return '<span class="desviacion">Sin proyectos activos</span>';
+    let html = `<span class="badge badge-${p.color}">${p.color === 'verde' ? 'Al día' : 'Con atraso'}</span>`;
+    if (p.texto_pendientes) html += `<span class="desviacion negativa">${p.mensaje}. Falta ${p.texto_pendientes}</span>`;
+    return html;
+}
 function dotSemaforo(color) {
     return `<span class="dot dot-${color}"></span>`;
 }
@@ -177,7 +186,7 @@ async function cargarComparativo() {
         // Tabla
         const tbody = document.querySelector('#tablaComparativo tbody');
         if (datos.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;">Sin datos aún.</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;">Sin datos aún.</td></tr>';
         } else {
             tbody.innerHTML = datos.map(d => `
                 <tr>
@@ -188,6 +197,7 @@ async function cargarComparativo() {
                     <td>${fmtMoney(d.brecha)}</td>
                     <td>${fmtPct(d.avance_fisico_promedio)}</td>
                     <td>${badgeSemaforo(d.semaforo)}</td>
+                    <td>${badgePuntualidad(d.puntualidad)}</td>
                 </tr>
             `).join('');
         }

@@ -7,6 +7,12 @@ const multer = require('multer');
 const path = require('path');
 const cloudinary = require('cloudinary').v2;
 const { CloudinaryStorage } = require('multer-storage-cloudinary');
+const { estadoMeses, revisarMes, puntualidad } = require('./meses');
+
+// Año del POA que se captura. Sin POA_EJERCICIO se toma el año en curso (Ciudad de México).
+const EJERCICIO = Number(process.env.POA_EJERCICIO) || undefined;
+const OBS_MIN = 20;
+const OBS_MAX = 2000;
 
 const app = express();
 
@@ -161,13 +167,19 @@ app.get('/api/actividades/:id_dep', async (req, res) => {
         const query = `
             SELECT a.id_actividad, p.codigo_proyecto, p.nombre_proyecto, a.presupuesto_autorizado,
                    (SELECT COALESCE(SUM(avance_financiero_periodo), 0) FROM REPORTES_AVANCE r WHERE r.id_actividad = a.id_actividad) as gastado,
-                   (SELECT COALESCE(SUM(avance_fisico_periodo), 0) FROM REPORTES_AVANCE r WHERE r.id_actividad = a.id_actividad) as fisico_acumulado
+                   (SELECT COALESCE(SUM(avance_fisico_periodo), 0) FROM REPORTES_AVANCE r WHERE r.id_actividad = a.id_actividad) as fisico_acumulado,
+                   (SELECT COALESCE(array_agg(r.mes_reportado), '{}') FROM REPORTES_AVANCE r WHERE r.id_actividad = a.id_actividad) as meses_reportados
             FROM ACTIVIDADES_PLANEADAS a
             JOIN PROYECTOS p ON a.id_proyecto = p.id_proyecto
             JOIN METAS_GENERALES m ON p.id_meta = m.id_meta
             WHERE m.id_dependencia = $1
         `;
         const resultado = await pool.query(query, [id_dep]);
+        // Qué meses puede reportar cada proyecto (ver meses.js): la captura los bloquea o marca como atrasados
+        resultado.rows.forEach(fila => {
+            fila.meses = estadoMeses(fila.meses_reportados, { ejercicio: EJERCICIO });
+            delete fila.meses_reportados;
+        });
         res.json(resultado.rows);
     } catch (error) { res.status(500).send('Error'); }
 });
@@ -193,44 +205,79 @@ app.get('/api/historial/:codigo', async (req, res) => {
     }
 });
 
+// Si el reporte no se guarda, se borran de Cloudinary las evidencias que ya se habían subido
+function borrarEvidencias(files) {
+    for (const f of files || []) {
+        if (!f.filename) continue;
+        for (const tipo of ['image', 'raw']) cloudinary.uploader.destroy(f.filename, { resource_type: tipo }).catch(() => {});
+    }
+}
+
 app.post('/api/reportar', upload.array('evidencia', 10), async (req, res) => {
-    const { id_actividad, mes, avance_fisico, avance_financiero, observaciones, encargado, correo } = req.body;
-    if (!id_actividad || !mes || !encargado || !correo) return res.status(400).json({ error: 'Faltan datos obligatorios' });
+    const { id_actividad, mes, avance_fisico, avance_financiero, encargado, correo } = req.body;
+    let cliente = null;
+    const rechazar = async (codigo, error, extra = {}) => {
+        if (cliente) { await cliente.query('ROLLBACK').catch(() => {}); cliente.release(); cliente = null; }
+        borrarEvidencias(req.files);
+        return res.status(codigo).json({ error, ...extra });
+    };
+    if (!id_actividad || !mes || !encargado || !correo) return rechazar(400, 'Faltan datos obligatorios');
+
+    // Observaciones y evidencias obligatorias: sin ellas no hay forma de comprobar el avance
+    const observaciones = String(req.body.observaciones ?? '').trim();
+    if (observaciones.replace(/\s+/g, ' ').length < OBS_MIN || observaciones.length > OBS_MAX) {
+        return rechazar(400, `Las observaciones son obligatorias: describe qué se hizo y en qué se gastó (de ${OBS_MIN} a ${OBS_MAX} caracteres).`);
+    }
+    if (!req.files || req.files.length === 0) {
+        return rechazar(400, 'Falta la evidencia: sube al menos una foto o PDF de lo que se hizo este mes.');
+    }
 
     try {
-        const checkQuery = `SELECT COALESCE(SUM(avance_fisico_periodo), 0) as acumulado FROM REPORTES_AVANCE WHERE id_actividad = $1`;
-        const checkResult = await pool.query(checkQuery, [id_actividad]);
-        const avanceAcumulado = parseFloat(checkResult.rows[0].acumulado);
         const avanceNuevo = parseFloat(avance_fisico);
         const gastoNuevo = parseFloat(avance_financiero);
 
         if (isNaN(avanceNuevo) || avanceNuevo < 0) {
-            return res.status(400).json({ error: 'El avance físico no puede ser un número negativo.' });
+            return rechazar(400, 'El avance físico no puede ser un número negativo.');
         }
         if (isNaN(gastoNuevo) || gastoNuevo < 0) {
-            return res.status(400).json({ error: 'El gasto reportado no puede ser un número negativo.' });
+            return rechazar(400, 'El gasto reportado no puede ser un número negativo.');
         }
+
+        // Turno por proyecto: dos envíos al mismo tiempo (doble clic, dos personas) no duplican el mes
+        cliente = await pool.connect();
+        await cliente.query('BEGIN');
+        await cliente.query('SELECT pg_advisory_xact_lock(7026, $1::int)', [id_actividad]);
+
+        const checkResult = await cliente.query(
+            `SELECT COALESCE(SUM(avance_fisico_periodo), 0) as acumulado, COALESCE(array_agg(mes_reportado), '{}') as meses
+             FROM REPORTES_AVANCE WHERE id_actividad = $1`, [id_actividad]);
+        const avanceAcumulado = parseFloat(checkResult.rows[0].acumulado);
+
+        // Cada mes se reporta una sola vez; los pasados sin reporte se aceptan como atrasados (ver meses.js)
+        const revision = revisarMes(mes, checkResult.rows[0].meses, { ejercicio: EJERCICIO });
+        if (!revision.ok) return rechazar(409, revision.motivo, { campo: 'mes' });
 
         // Con 0% físico siempre se acepta: permite seguir reportando gasto en proyectos ya al 100%
         if (avanceNuevo > 0 && (avanceAcumulado + avanceNuevo) > 100) {
-            return res.status(400).json({ error: `Violación de límite. El avance total superaría el 100%. Te queda un máximo de ${100 - avanceAcumulado}% por reportar.` });
+            return rechazar(400, `Violación de límite. El avance total superaría el 100%. Te queda un máximo de ${100 - avanceAcumulado}% por reportar.`);
         }
 
-        let urls_evidencia = null;
-        if (req.files && req.files.length > 0) urls_evidencia = req.files.map(file => file.path).join(',');
-
+        const urls_evidencia = req.files.map(file => file.path).join(',');
         const query = `
             INSERT INTO REPORTES_AVANCE 
             (id_actividad, mes_reportado, avance_fisico_periodo, avance_financiero_periodo, observaciones, url_evidencia_pdf, nombre_encargado, correo_contacto, estado_validacion)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'APROBADO')
             RETURNING id_reporte;
         `;
-        const valores = [id_actividad, mes, avanceNuevo, gastoNuevo, observaciones, urls_evidencia, encargado, correo];
-        const respuesta = await pool.query(query, valores);
-        res.json({ mensaje: 'Guardado correctamente', id: respuesta.rows[0].id_reporte });
+        const valores = [id_actividad, revision.mes, avanceNuevo, gastoNuevo, observaciones, urls_evidencia, encargado, correo];
+        const respuesta = await cliente.query(query, valores);
+        await cliente.query('COMMIT');
+        cliente.release();
+        cliente = null;
+        res.json({ mensaje: 'Guardado correctamente', id: respuesta.rows[0].id_reporte, atrasado: revision.atrasado });
     } catch (error) {
         console.error("Error al guardar:", error);
-        res.status(500).json({ error: 'Error interno del servidor al intentar guardar' });
+        rechazar(500, 'Error interno del servidor al intentar guardar');
     }
 });
 
@@ -438,6 +485,37 @@ function calcularSemaforo(pctEjecutado, mesesConReporte) {
     return { color: 'rojo', mensaje: 'Sobre-ejercicio muy por encima de lo esperado', ...base };
 }
 
+// Semáforo de reportes mensuales por departamento: qué meses pasados les faltan (ver meses.js)
+async function puntualidadPorDepartamento() {
+    const r = await pool.query(`
+        SELECT m.id_dependencia,
+               COALESCE((SELECT array_agg(r.mes_reportado) FROM REPORTES_AVANCE r WHERE r.id_actividad = a.id_actividad), '{}') AS meses_reportados,
+               COALESCE((SELECT SUM(r.avance_fisico_periodo) FROM REPORTES_AVANCE r WHERE r.id_actividad = a.id_actividad), 0) >= 100 AS terminado
+        FROM ACTIVIDADES_PLANEADAS a
+        JOIN PROYECTOS p ON a.id_proyecto = p.id_proyecto
+        JOIN METAS_GENERALES m ON p.id_meta = m.id_meta`);
+    const porDep = new Map();
+    for (const fila of r.rows) {
+        const clave = String(fila.id_dependencia);
+        if (!porDep.has(clave)) porDep.set(clave, []);
+        porDep.get(clave).push(fila);
+    }
+    return id => puntualidad(porDep.get(String(id)) || [], { ejercicio: EJERCICIO });
+}
+
+app.get('/api/puntualidad', async (req, res) => {
+    try {
+        const [deps, de] = await Promise.all([
+            pool.query('SELECT id_dependencia, nombre FROM CAT_DEPENDENCIAS ORDER BY nombre'),
+            puntualidadPorDepartamento()
+        ]);
+        res.json(deps.rows.map(d => ({ ...d, ...de(d.id_dependencia) })));
+    } catch (error) {
+        console.error('Error en puntualidad:', error);
+        res.status(500).json({ error: 'No se pudo calcular qué reportes faltan' });
+    }
+});
+
 // ==============================================================
 // 1. COMPARATIVO DE TODAS LAS DEPENDENCIAS
 //    (Presupuesto autorizado vs. gastado, con avance físico promedio)
@@ -477,7 +555,7 @@ app.get('/api/comparativo-departamentos', async (req, res) => {
             LEFT JOIN avance_dep ad ON ad.id_dependencia = d.id_dependencia
             ORDER BY d.nombre;
         `;
-        const resultado = await pool.query(query);
+        const [resultado, puntualidadDe] = await Promise.all([pool.query(query), puntualidadPorDepartamento()]);
 
         const filas = resultado.rows.map(row => {
             const presupuesto = parseFloat(row.presupuesto_autorizado);
@@ -490,7 +568,8 @@ app.get('/api/comparativo-departamentos', async (req, res) => {
                 brecha: presupuesto - gasto,
                 pct_ejecutado: parseFloat(pctEjecutado.toFixed(2)),
                 avance_fisico_promedio: parseFloat(parseFloat(row.avance_fisico_promedio).toFixed(2)),
-                semaforo: calcularSemaforo(pctEjecutado, parseInt(row.meses_con_reporte))
+                semaforo: calcularSemaforo(pctEjecutado, parseInt(row.meses_con_reporte)),
+                puntualidad: puntualidadDe(row.id_dependencia)
             };
         });
 
