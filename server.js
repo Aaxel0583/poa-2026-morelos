@@ -7,6 +7,7 @@ const multer = require('multer');
 const path = require('path');
 const cloudinary = require('cloudinary').v2;
 const { CloudinaryStorage } = require('multer-storage-cloudinary');
+const { iniciarSesion, cerrarSesion, exigirSesion, protegerPaginas } = require('./auth');
 const { estadoMeses, revisarMes, puntualidad } = require('./meses');
 
 // Año del POA que se captura. Sin POA_EJERCICIO se toma el año en curso (Ciudad de México).
@@ -56,7 +57,10 @@ app.use((req, res, next) => {
 </body></html>`);
 });
 
-app.use(express.static(path.join(__dirname, 'public')));
+// Las páginas del panel solo se entregan con sesión válida (ver auth.js).
+app.use(protegerPaginas);
+// index: false para que "/" no entregue index.html y caiga en la redirección al login.
+app.use(express.static(path.join(__dirname, 'public'), { index: false }));
 
 // --- CONFIGURACIÓN DE NUBE (CLOUDINARY) ---
 cloudinary.config({ 
@@ -116,6 +120,7 @@ app.post('/api/login', async (req, res) => {
 
         if (coincide) {
             delete usuario.password;
+            iniciarSesion(res, usuario);
             res.json({ exito: true, usuario });
         } else {
             res.status(401).json({ exito: false, mensaje: 'Credenciales incorrectas' });
@@ -126,7 +131,18 @@ app.post('/api/login', async (req, res) => {
     }
 });
 
-app.get('/api/tablero', async (req, res) => {
+app.post('/api/logout', (req, res) => {
+    cerrarSesion(res);
+    res.json({ exito: true });
+});
+
+// A partir de aquí, toda la API pide sesión iniciada en el servidor.
+const soloAdmin = exigirSesion('ADMIN', 'SUPERADMIN');
+const soloSuperAdmin = exigirSesion('SUPERADMIN');
+app.use('/api', exigirSesion());
+app.use('/api/superadmin', soloSuperAdmin);
+
+app.get('/api/tablero', soloAdmin, async (req, res) => {
   try {
     const resultado = await pool.query(`
         SELECT v.*, COALESCE(pr.presupuesto, 0) AS presupuesto_autorizado
@@ -144,7 +160,7 @@ app.get('/api/tablero', async (req, res) => {
   }
 });
 
-app.get('/api/presidencia', async (req, res) => {
+app.get('/api/presidencia', soloAdmin, async (req, res) => {
     try {
         const resultado = await pool.query('SELECT * FROM VISTA_GENERAL_PRESIDENCIA');
         res.json(resultado.rows);
@@ -184,7 +200,7 @@ app.get('/api/actividades/:id_dep', async (req, res) => {
     } catch (error) { res.status(500).send('Error'); }
 });
 
-app.get('/api/historial/:codigo', async (req, res) => {
+app.get('/api/historial/:codigo', soloAdmin, async (req, res) => {
     try {
         const { codigo } = req.params;
         const query = `
@@ -503,7 +519,7 @@ async function puntualidadPorDepartamento() {
     return id => puntualidad(porDep.get(String(id)) || [], { ejercicio: EJERCICIO });
 }
 
-app.get('/api/puntualidad', async (req, res) => {
+app.get('/api/puntualidad', soloAdmin, async (req, res) => {
     try {
         const [deps, de] = await Promise.all([
             pool.query('SELECT id_dependencia, nombre FROM CAT_DEPENDENCIAS ORDER BY nombre'),
@@ -520,7 +536,7 @@ app.get('/api/puntualidad', async (req, res) => {
 // 1. COMPARATIVO DE TODAS LAS DEPENDENCIAS
 //    (Presupuesto autorizado vs. gastado, con avance físico promedio)
 // ==============================================================
-app.get('/api/comparativo-departamentos', async (req, res) => {
+app.get('/api/comparativo-departamentos', soloAdmin, async (req, res) => {
     try {
         const query = `
             WITH presupuesto_dep AS (
@@ -584,7 +600,7 @@ app.get('/api/comparativo-departamentos', async (req, res) => {
 // 2. REPORTE MENSUAL DETALLADO DE UN DEPARTAMENTO
 //    Acciones realizadas, gasto, avance físico y evidencias por mes
 // ==============================================================
-app.get('/api/reporte-departamento/:id_dep', async (req, res) => {
+app.get('/api/reporte-departamento/:id_dep', soloAdmin, async (req, res) => {
     try {
         const { id_dep } = req.params;
 
