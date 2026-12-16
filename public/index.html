@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>POA 2026 - Tablero de Control</title>
+    <script src="sesion.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     
     <style>
@@ -69,8 +70,7 @@
         }
 
         function cerrarSesion() {
-            localStorage.removeItem('usuarioPOA');
-            window.location.href = 'login.html';
+            cerrarSesionServidor();
         }
     </script>
 
