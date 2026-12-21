@@ -1,3 +1,4 @@
+require('./instrument'); // Sentry va primero para que instrumente Express y pg
 require('dotenv').config();
 const express = require('express');
 const { Pool } = require('pg');
